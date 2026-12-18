@@ -77,9 +77,11 @@ $env:AUTOSALON_DEV_TOKENS = "1"
 | GET | `/api/v1/vehicles/{vehicleId}` | Карточка автомобиля |
 | POST | `/api/v1/requests` | Создание заявки |
 | GET | `/api/v1/requests` | Заявки текущего пользователя |
+| GET | `/api/v1/requests/{requestId}` | Просмотр своей заявки или заявки сотрудником |
 | GET | `/api/v1/operator/requests` | Очередь оператора |
 | PATCH | `/api/v1/operator/requests/{requestId}` | Обработка заявки и смена статуса |
 | GET/POST | `/api/v1/admin/vehicles` | Просмотр и добавление автомобилей |
+| PATCH | `/api/v1/admin/vehicles/{vehicleId}` | Редактирование автомобиля |
 | PATCH | `/api/v1/admin/vehicles/{vehicleId}` | Редактирование автомобиля |
 | GET/POST | `/api/v1/admin/trims` | Управление комплектациями |
 | GET/POST | `/api/v1/admin/operators` | Управление операторами |
