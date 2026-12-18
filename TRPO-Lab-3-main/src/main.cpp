@@ -123,7 +123,7 @@ struct AuthContext {
 AuthContext get_account(Database& db, const httplib::Request& req) {
     if (!req.has_header("X-User-Id")) return {};
     const auto id = req.get_header_value("X-User-Id");
-    auto r = db.query("SELECT id::text, role FROM accounts WHERE id=$1::uuid AND email_confirmed=TRUE AND is_blocked=FALSE", {id});
+    auto r = db.query("SELECT id::text, role FROM accounts WHERE id=$1::uuid AND email_confirmed=TRUE AND is_blocked=FALSE AND is_logged_in=TRUE", {id});
     if (!r.ok() || r.rows() != 1) return {};
     return {r.get(0, 0), r.get(0, 1), true};
 }
@@ -262,14 +262,25 @@ int main() {
             failure(res, 400, "VALIDATION_ERROR", "Требуются email и password"); return;
         }
         auto r = db.query(
-            "SELECT id::text,email,full_name,phone,role,email_confirmed "
-            "FROM accounts WHERE email=lower($1) AND password_hash=crypt($2,password_hash) "
-            "AND is_blocked=FALSE AND email_confirmed=TRUE",
+            "UPDATE accounts SET is_logged_in=TRUE WHERE id=("
+            "SELECT id FROM accounts WHERE email=lower($1) AND password_hash=crypt($2,password_hash) "
+            "AND is_blocked=FALSE AND email_confirmed=TRUE) "
+            "RETURNING id::text,email,full_name,phone,role,email_confirmed",
             {body["email"].get<std::string>(), body["password"].get<std::string>()});
         if (!r.ok() || r.rows() == 0) {
             failure(res, 401, "INVALID_CREDENTIALS", "Неверные учётные данные, email не подтверждён или аккаунт заблокирован"); return;
         }
         success(res, account_json(r));
+    });
+
+    server.Post("/api/v1/auth/logout", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!req.has_header("X-User-Id")) {
+            failure(res, 401, "UNAUTHORIZED", "Требуется X-User-Id"); return;
+        }
+        auto r=db.query("UPDATE accounts SET is_logged_in=FALSE WHERE id=$1::uuid AND is_logged_in=TRUE RETURNING id",
+                        {req.get_header_value("X-User-Id")});
+        if(!r.ok()||r.rows()==0) { failure(res,401,"UNAUTHORIZED","Аккаунт не найден или уже вышел"); return; }
+        success(res,{{"message","Выход выполнен"}});
     });
 
     server.Post("/api/v1/auth/password/forgot", [&](const httplib::Request& req, httplib::Response& res) {
