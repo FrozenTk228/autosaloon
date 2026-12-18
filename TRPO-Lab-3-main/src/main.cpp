@@ -462,6 +462,97 @@ int main() {
                       {"comment",r.get(0,7)},{"created_at",r.get(0,8)},{"updated_at",r.get(0,9)}});
     });
 
+    server.Get("/api/v1/admin/vehicles", [&](const httplib::Request& req, httplib::Response& res) {
+        const auto auth = get_account(db, req);
+        if (!require_role(auth, res, {"ADMIN"})) return;
+        auto r = db.query(vehicle_select + "ORDER BY v.created_at DESC");
+        if (!r.ok()) { failure(res,500,"INTERNAL_ERROR","Не удалось получить автомобили"); return; }
+        json items=json::array();
+        for(int i=0;i<r.rows();++i) items.push_back(vehicle_json(r,i));
+        success(res,items);
+    });
+
+    server.Post("/api/v1/admin/vehicles", [&](const httplib::Request& req, httplib::Response& res) {
+        const auto auth=get_account(db,req);
+        if(!require_role(auth,res,{"ADMIN"})) return;
+        json body;
+        if(!parse_body(req,res,body)) return;
+        for(const auto* key:{"brand","model","year","price","body_type","transmission","trim_id"}) {
+            if(!body.contains(key)) { failure(res,400,"VALIDATION_ERROR",std::string("Отсутствует поле ")+key); return; }
+        }
+        auto r=db.query(
+            "INSERT INTO vehicles(brand,model,year,price,body_type,transmission,trim_id,status_code) "
+            "VALUES($1,$2,$3::smallint,$4::numeric,$5,$6,$7::uuid,'AVAILABLE') RETURNING id::text",
+            {body["brand"].get<std::string>(),body["model"].get<std::string>(),
+             std::to_string(body["year"].get<int>()),body["price"].is_string()?body["price"].get<std::string>():body["price"].dump(),
+             body["body_type"].get<std::string>(),body["transmission"].get<std::string>(),body["trim_id"].get<std::string>()});
+        if(!r.ok()||r.rows()==0) { failure(res,400,"VALIDATION_ERROR","Не удалось добавить автомобиль: проверьте поля и комплектацию"); return; }
+        auto created=db.query(vehicle_select+"WHERE v.id=$1::uuid",{r.get(0,0)});
+        if(!created.ok()||created.rows()==0) { failure(res,500,"INTERNAL_ERROR","Автомобиль создан, но не удалось прочитать запись"); return; }
+        success(res,vehicle_json(created,0),201);
+    });
+
+    server.Get("/api/v1/admin/trims", [&](const httplib::Request& req, httplib::Response& res) {
+        const auto auth=get_account(db,req);
+        if(!require_role(auth,res,{"ADMIN"})) return;
+        auto r=db.query("SELECT id::text,name,COALESCE(description,''),features::text FROM trim_levels ORDER BY name");
+        if(!r.ok()) { failure(res,500,"INTERNAL_ERROR","Не удалось получить комплектации"); return; }
+        json items=json::array();
+        for(int i=0;i<r.rows();++i) {
+            json features=json::array();
+            try { features=json::parse(r.get(i,3)); } catch(...) {}
+            items.push_back({{"id",r.get(i,0)},{"name",r.get(i,1)},{"description",r.get(i,2)},{"features",features}});
+        }
+        success(res,items);
+    });
+
+    server.Post("/api/v1/admin/trims", [&](const httplib::Request& req, httplib::Response& res) {
+        const auto auth=get_account(db,req);
+        if(!require_role(auth,res,{"ADMIN"})) return;
+        json body;
+        if(!parse_body(req,res,body)) return;
+        if(!body.contains("name")||!body["name"].is_string()) { failure(res,400,"VALIDATION_ERROR","Требуется name"); return; }
+        json features=body.value("features",json::array());
+        if(!features.is_array()) { failure(res,400,"VALIDATION_ERROR","features должен быть массивом"); return; }
+        auto r=db.query(
+            "INSERT INTO trim_levels(name,description,features) VALUES($1,$2,$3::jsonb) "
+            "RETURNING id::text,name,COALESCE(description,''),features::text",
+            {body["name"].get<std::string>(),body.value("description",std::string{}),features.dump()});
+        if(!r.ok()||r.rows()==0) { failure(res,409,"TRIM_ALREADY_EXISTS","Не удалось создать комплектацию"); return; }
+        json stored=json::parse(r.get(0,3));
+        success(res,{{"id",r.get(0,0)},{"name",r.get(0,1)},{"description",r.get(0,2)},{"features",stored}},201);
+    });
+
+    server.Get("/api/v1/admin/operators", [&](const httplib::Request& req, httplib::Response& res) {
+        const auto auth=get_account(db,req);
+        if(!require_role(auth,res,{"ADMIN"})) return;
+        auto r=db.query("SELECT id::text,email,full_name,phone,role,email_confirmed FROM accounts WHERE role='OPERATOR' ORDER BY full_name");
+        if(!r.ok()) { failure(res,500,"INTERNAL_ERROR","Не удалось получить операторов"); return; }
+        json items=json::array();
+        for(int i=0;i<r.rows();++i) items.push_back(account_json(r,i));
+        success(res,items);
+    });
+
+    server.Post("/api/v1/admin/operators", [&](const httplib::Request& req, httplib::Response& res) {
+        const auto auth=get_account(db,req);
+        if(!require_role(auth,res,{"ADMIN"})) return;
+        json body;
+        if(!parse_body(req,res,body)) return;
+        if(!body.contains("email")||!body.contains("full_name")||!body.contains("password")||
+           !body["email"].is_string()||!body["full_name"].is_string()||!body["password"].is_string()||
+           body["password"].get<std::string>().size()<12) {
+            failure(res,400,"VALIDATION_ERROR","Требуются email, full_name и пароль не короче 12 символов"); return;
+        }
+        auto r=db.query(
+            "INSERT INTO accounts(email,password_hash,full_name,phone,role,email_confirmed) "
+            "VALUES(lower($1),crypt($2,gen_salt('bf')),$3,$4,'OPERATOR',TRUE) "
+            "RETURNING id::text,email,full_name,phone,role,email_confirmed",
+            {body["email"].get<std::string>(),body["password"].get<std::string>(),
+             body["full_name"].get<std::string>(),body.value("phone",std::string{})});
+        if(!r.ok()||r.rows()==0) { failure(res,409,"EMAIL_ALREADY_EXISTS","Не удалось создать оператора: проверьте email"); return; }
+        success(res,account_json(r),201);
+    });
+
     server.Post("/gcd-lcm", [](const httplib::Request& req, httplib::Response& res) {
         try {
             const auto body = json::parse(req.body);
