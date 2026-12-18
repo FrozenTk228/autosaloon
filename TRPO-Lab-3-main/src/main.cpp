@@ -388,6 +388,24 @@ int main() {
         success(res, items);
     });
 
+    server.Get(R"(/api/v1/requests/([0-9a-fA-F-]{36}))", [&](const httplib::Request& req, httplib::Response& res) {
+        const auto auth=get_account(db,req);
+        if(!require_auth(auth,res)) return;
+        auto r=db.query(
+            "SELECT id::text,vehicle_id::text,client_id::text,operator_id::text,request_type,"
+            "status_code,contact_phone,COALESCE(comment,''),created_at::text,updated_at::text "
+            "FROM requests WHERE id=$1::uuid",
+            {req.matches[1]});
+        if(!r.ok()||r.rows()==0) { failure(res,404,"REQUEST_NOT_FOUND","Заявка не найдена"); return; }
+        const bool is_owner=r.get(0,2)==auth.id;
+        const bool is_staff=(auth.role=="OPERATOR"||auth.role=="ADMIN");
+        if(!is_owner&&!is_staff) { failure(res,403,"FORBIDDEN","Нет доступа к этой заявке"); return; }
+        success(res,{{"id",r.get(0,0)},{"vehicle_id",r.get(0,1)},{"client_id",r.get(0,2)},
+            {"operator_id",r.get(0,3)},{"request_type",r.get(0,4)},{"status_code",r.get(0,5)},
+            {"contact_phone",r.get(0,6)},{"comment",r.get(0,7)},
+            {"created_at",r.get(0,8)},{"updated_at",r.get(0,9)}});
+    });
+
     server.Get("/api/v1/operator/requests", [&](const httplib::Request& req, httplib::Response& res) {
         const auto auth = get_account(db, req);
         if (!require_role(auth, res, {"OPERATOR","ADMIN"})) return;
