@@ -4,6 +4,11 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstdint>
+#include <limits>
+#include <mutex>
+#include <stdexcept>
+#include <chrono>
 #include <iostream>
 #include <memory>
 #include <random>
@@ -160,15 +165,22 @@ int main() {
     httplib::Server server;
 
     server.set_pre_routing_handler([&](const httplib::Request& req, httplib::Response& res) {
-        static std::unordered_map<std::string, int> counts;
+        struct Bucket { std::chrono::steady_clock::time_point started; int count = 0; };
+        static std::unordered_map<std::string, Bucket> buckets;
         static std::mutex rate_mutex;
         const std::string key = req.remote_addr + ":" +
             (req.has_header("X-User-Id") ? req.get_header_value("X-User-Id") : "guest");
         {
             std::lock_guard<std::mutex> lock(rate_mutex);
-            auto& count = counts[key];
-            ++count;
-            if (count > 120) {
+            const auto now = std::chrono::steady_clock::now();
+            auto& bucket = buckets[key];
+            if (bucket.started.time_since_epoch().count() == 0 ||
+                now - bucket.started >= std::chrono::seconds(60)) {
+                bucket.started = now;
+                bucket.count = 0;
+            }
+            ++bucket.count;
+            if (bucket.count > 120) {
                 res.set_header("Retry-After", "60");
                 failure(res, 429, "TOO_MANY_REQUESTS", "Превышен лимит запросов; повторите попытку позже");
                 return httplib::Server::HandlerResponse::Handled;
@@ -210,8 +222,6 @@ int main() {
             "SELECT id::text,email,full_name,phone,role,email_confirmed FROM a",
             {email, password, body["full_name"].get<std::string>(), body["phone"].get<std::string>(), token});
         if (!r.ok()) {
-            const std::string error = PQerrorMessage(nullptr) ? "" : "";
-            (void)error;
             failure(res, 409, "EMAIL_ALREADY_EXISTS", "Не удалось зарегистрировать аккаунт: проверьте, не занят ли email");
             return;
         }
@@ -269,7 +279,8 @@ int main() {
             "FROM accounts WHERE email=lower($1) AND email_confirmed=TRUE",
             {body["email"].get<std::string>(), token});
         json data = {{"message", "Если аккаунт существует, инструкции по восстановлению будут отправлены"}};
-        if (dev_tokens_enabled() && r.ok() && PQcmdTuples(r.value)[0] != '0')
+        const std::string inserted = r.ok() ? PQcmdTuples(r.value) : "0";
+        if (dev_tokens_enabled() && inserted != "0")
             data["development_reset_token"] = token;
         success(res, data);
     });
