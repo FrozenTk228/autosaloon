@@ -1,0 +1,688 @@
+openapi: 3.0.3
+info:
+  title: AutoSalon API
+  version: 1.0.0
+  description: |
+    HTTP/JSON API информационной системы автосалона. Кодировка UTF-8.
+    Для авторизованного запроса используется X-User-Id (UUID аккаунта).
+    Отсутствие заголовка означает гостевой доступ. В рабочей системе
+    идентификатор должен устанавливаться доверенным механизмом аутентификации,
+    а не приниматься от произвольного клиента без проверки.
+servers:
+  - url: http://localhost:8080/api/v1
+tags:
+  - name: Health
+  - name: Auth
+  - name: Vehicles
+  - name: Requests
+  - name: Operator
+  - name: Admin
+security:
+  - UserIdHeader: []
+paths:
+  /health:
+    get:
+      tags: [Health]
+      security: []
+      summary: Проверка доступности API
+      responses:
+        '200':
+          description: Сервер работает
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+  /auth/register:
+    post:
+      tags: [Auth]
+      security: []
+      summary: Регистрация пользователя
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterInput'
+      responses:
+        '201':
+          description: Аккаунт создан; отправлено письмо подтверждения
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountEnvelope'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '409':
+          $ref: '#/components/responses/EmailAlreadyExists'
+  /auth/confirm-email:
+    post:
+      tags: [Auth]
+      security: []
+      summary: Подтверждение email по одноразовому токену
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string }
+      responses:
+        '200':
+          description: Email подтверждён
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageEnvelope'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '409':
+          description: Email уже подтверждён
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /auth/login:
+    post:
+      tags: [Auth]
+      security: []
+      summary: Вход пользователя
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, format: password, minLength: 8 }
+      responses:
+        '200':
+          description: Успешный вход
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountEnvelope'
+        '401':
+          description: Неверные учётные данные
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '403':
+          description: Email не подтверждён или аккаунт заблокирован
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Выход из аккаунта
+      responses:
+        '200':
+          description: Выход выполнен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /auth/password/forgot:
+    post:
+      tags: [Auth]
+      security: []
+      summary: Запрос восстановления пароля
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        '200':
+          description: Унифицированный ответ, не раскрывающий наличие аккаунта
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageEnvelope'
+  /auth/password/reset:
+    post:
+      tags: [Auth]
+      security: []
+      summary: Установка нового пароля по токену
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, new_password]
+              properties:
+                token: { type: string }
+                new_password: { type: string, format: password, minLength: 8 }
+      responses:
+        '200':
+          description: Пароль изменён
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageEnvelope'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+  /vehicles:
+    get:
+      tags: [Vehicles]
+      security: []
+      summary: Каталог доступных автомобилей
+      parameters:
+        - in: query
+          name: brand
+          schema: { type: string }
+        - in: query
+          name: body_type
+          schema: { type: string, enum: [SEDAN, SUV, HATCHBACK, WAGON, COUPE, OTHER] }
+        - in: query
+          name: transmission
+          schema: { type: string, enum: [MANUAL, AUTOMATIC, CVT, ROBOT] }
+        - in: query
+          name: min_price
+          schema: { type: number, minimum: 0 }
+        - in: query
+          name: max_price
+          schema: { type: number, minimum: 0 }
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1, default: 1 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        '200':
+          description: Список автомобилей
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Vehicle' }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '400':
+          $ref: '#/components/responses/ValidationError'
+  /vehicles/{vehicleId}:
+    get:
+      tags: [Vehicles]
+      security: []
+      summary: Карточка автомобиля
+      parameters:
+        - $ref: '#/components/parameters/VehicleId'
+      responses:
+        '200':
+          description: Автомобиль
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/Vehicle' }
+        '404':
+          $ref: '#/components/responses/VehicleNotFound'
+  /requests:
+    post:
+      tags: [Requests]
+      summary: Создать заявку на покупку или тест-драйв
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRequestInput'
+      responses:
+        '201':
+          description: Заявка создана
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestEnvelope'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/VehicleNotFound'
+        '409':
+          $ref: '#/components/responses/VehicleUnavailable'
+    get:
+      tags: [Requests]
+      summary: Мои заявки
+      responses:
+        '200':
+          description: Заявки текущего пользователя
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Request' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /requests/{requestId}:
+    get:
+      tags: [Requests]
+      summary: Просмотр заявки
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: Заявка
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/RequestNotFound'
+  /operator/requests:
+    get:
+      tags: [Operator]
+      summary: Очередь заявок оператора
+      parameters:
+        - in: query
+          name: status
+          schema: { type: string }
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1, default: 1 }
+      responses:
+        '200':
+          description: Список заявок
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Request' }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /operator/requests/{requestId}:
+    patch:
+      tags: [Operator]
+      summary: Изменить статус, назначить оператора или обновить контакты
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status_code: { type: string, enum: [IN_PROGRESS, APPROVED, REJECTED, COMPLETED, CANCELLED] }
+                contact_phone: { type: string, maxLength: 32 }
+                comment: { type: string, maxLength: 4000 }
+      responses:
+        '200':
+          description: Заявка обновлена
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/RequestNotFound'
+        '409':
+          description: Недопустимый переход статуса или автомобиль недоступен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/vehicles:
+    post:
+      tags: [Admin]
+      summary: Добавить автомобиль
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VehicleInput'
+      responses:
+        '201':
+          description: Автомобиль создан
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/Vehicle' }
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    get:
+      tags: [Admin]
+      summary: Список автомобилей для администрирования
+      responses:
+        '200':
+          description: Список автомобилей
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Vehicle' }
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /admin/vehicles/{vehicleId}:
+    patch:
+      tags: [Admin]
+      summary: Изменить автомобиль
+      parameters:
+        - $ref: '#/components/parameters/VehicleId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VehicleInput'
+      responses:
+        '200':
+          description: Автомобиль обновлён
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/Vehicle' }
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/VehicleNotFound'
+  /admin/trims:
+    get:
+      tags: [Admin]
+      summary: Список комплектаций
+      responses:
+        '200':
+          description: Комплектации
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Trim' }
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Admin]
+      summary: Создать комплектацию
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TrimInput'
+      responses:
+        '201':
+          description: Комплектация создана
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/Trim' }
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /admin/operators:
+    get:
+      tags: [Admin]
+      summary: Список операторов
+      responses:
+        '200':
+          description: Операторы
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Account' }
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Admin]
+      summary: Создать аккаунт оператора
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, full_name, password]
+              properties:
+                email: { type: string, format: email }
+                full_name: { type: string }
+                password: { type: string, format: password, minLength: 12 }
+                phone: { type: string }
+      responses:
+        '201':
+          description: Оператор создан
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+components:
+  securitySchemes:
+    UserIdHeader:
+      type: apiKey
+      in: header
+      name: X-User-Id
+      description: UUID аккаунта. Использовать только в учебном стенде; в production заменить доверенной сессией или токеном.
+  parameters:
+    VehicleId:
+      in: path
+      name: vehicleId
+      required: true
+      schema: { type: string, format: uuid }
+    RequestId:
+      in: path
+      name: requestId
+      required: true
+      schema: { type: string, format: uuid }
+  schemas:
+    Health:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            status: { type: string, example: ok }
+    RegisterInput:
+      type: object
+      required: [email, password, full_name, phone]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, format: password, minLength: 8 }
+        full_name: { type: string, minLength: 2, maxLength: 200 }
+        phone: { type: string, maxLength: 32 }
+    Account:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        full_name: { type: string }
+        phone: { type: string, nullable: true }
+        role: { type: string, enum: [USER, OPERATOR, ADMIN] }
+        email_confirmed: { type: boolean }
+    AccountEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: '#/components/schemas/Account' }
+    Vehicle:
+      allOf:
+        - $ref: '#/components/schemas/VehicleInput'
+        - type: object
+          properties:
+            id: { type: string, format: uuid }
+            status_code: { type: string, enum: [AVAILABLE, RESERVED, SOLD] }
+            trim: { $ref: '#/components/schemas/Trim' }
+    VehicleInput:
+      type: object
+      required: [brand, model, year, price, body_type, transmission, trim_id]
+      properties:
+        brand: { type: string, maxLength: 80 }
+        model: { type: string, maxLength: 100 }
+        year: { type: integer, minimum: 1950, maximum: 2100 }
+        price: { type: number, format: double, minimum: 0.01, example: 73500.00 }
+        body_type: { type: string, enum: [SEDAN, SUV, HATCHBACK, WAGON, COUPE, OTHER] }
+        transmission: { type: string, enum: [MANUAL, AUTOMATIC, CVT, ROBOT] }
+        trim_id: { type: string, format: uuid }
+    Trim:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        description: { type: string, nullable: true }
+        features:
+          type: array
+          items: { type: string }
+    TrimInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, maxLength: 120 }
+        description: { type: string }
+        features:
+          type: array
+          items: { type: string }
+    CreateRequestInput:
+      type: object
+      required: [vehicle_id, request_type, contact_phone]
+      properties:
+        vehicle_id: { type: string, format: uuid }
+        request_type: { type: string, enum: [PURCHASE, TEST_DRIVE] }
+        contact_phone: { type: string, maxLength: 32 }
+        comment: { type: string, maxLength: 4000 }
+    Request:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        vehicle_id: { type: string, format: uuid, nullable: true }
+        client_id: { type: string, format: uuid }
+        operator_id: { type: string, format: uuid, nullable: true }
+        request_type: { type: string, enum: [PURCHASE, TEST_DRIVE] }
+        status_code: { type: string, enum: [NEW, IN_PROGRESS, APPROVED, REJECTED, COMPLETED, CANCELLED] }
+        contact_phone: { type: string }
+        comment: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    RequestEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: '#/components/schemas/Request' }
+    PageMeta:
+      type: object
+      properties:
+        page: { type: integer }
+        limit: { type: integer }
+        total: { type: integer }
+    MessageEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          properties:
+            message: { type: string }
+    ErrorItem:
+      type: object
+      properties:
+        field: { type: string }
+        message: { type: string }
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, details]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            details:
+              type: array
+              items: { $ref: '#/components/schemas/ErrorItem' }
+  responses:
+    ValidationError:
+      description: Ошибка валидации (VALIDATION_ERROR)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Unauthorized:
+      description: Требуется аутентификация (UNAUTHORIZED)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    Forbidden:
+      description: Недостаточно прав (FORBIDDEN)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    EmailAlreadyExists:
+      description: Email уже зарегистрирован (EMAIL_ALREADY_EXISTS)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    VehicleNotFound:
+      description: Автомобиль не найден (VEHICLE_NOT_FOUND)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    RequestNotFound:
+      description: Заявка не найдена (REQUEST_NOT_FOUND)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+    VehicleUnavailable:
+      description: Автомобиль недоступен для заявки/подтверждения (VEHICLE_UNAVAILABLE)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorEnvelope' }
