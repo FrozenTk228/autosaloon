@@ -495,6 +495,28 @@ int main() {
         success(res,vehicle_json(created,0),201);
     });
 
+    server.Patch(R"(/api/v1/admin/vehicles/([0-9a-fA-F-]{36}))", [&](const httplib::Request& req, httplib::Response& res) {
+        const auto auth=get_account(db,req);
+        if(!require_role(auth,res,{"ADMIN"})) return;
+        json body;
+        if(!parse_body(req,res,body)) return;
+        const std::string brand=body.value("brand",std::string{});
+        const std::string model=body.value("model",std::string{});
+        const std::string price=body.contains("price")?(body["price"].is_string()?body["price"].get<std::string>():body["price"].dump()):"";
+        const std::string status=body.value("status_code",std::string{});
+        auto r=db.query(
+            "UPDATE vehicles SET brand=COALESCE(NULLIF($2,''),brand),"
+            "model=COALESCE(NULLIF($3,''),model),"
+            "price=CASE WHEN $4='' THEN price ELSE $4::numeric END,"
+            "status_code=COALESCE(NULLIF($5,''),status_code) "
+            "WHERE id=$1::uuid RETURNING id::text",
+            {req.matches[1],brand,model,price,status});
+        if(!r.ok()||r.rows()==0) { failure(res,404,"VEHICLE_NOT_FOUND","Автомобиль не найден или данные некорректны"); return; }
+        auto updated=db.query(vehicle_select+"WHERE v.id=$1::uuid",{r.get(0,0)});
+        if(!updated.ok()||updated.rows()==0) { failure(res,500,"INTERNAL_ERROR","Не удалось прочитать обновлённый автомобиль"); return; }
+        success(res,vehicle_json(updated,0));
+    });
+
     server.Get("/api/v1/admin/trims", [&](const httplib::Request& req, httplib::Response& res) {
         const auto auth=get_account(db,req);
         if(!require_role(auth,res,{"ADMIN"})) return;
