@@ -1,6 +1,7 @@
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 #include <libpq-fe.h>
+#include "middleware.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -137,12 +138,9 @@ bool require_auth(const AuthContext& auth, httplib::Response& res) {
 
 bool require_role(const AuthContext& auth, httplib::Response& res,
                   const std::vector<std::string>& roles) {
-    if (!require_auth(auth, res)) return false;
-    if (std::find(roles.begin(), roles.end(), auth.role) == roles.end()) {
-        failure(res, 403, "FORBIDDEN", "Недостаточно прав для выполнения операции");
-        return false;
-    }
-    return true;
+    autosalon::AccountContext context{auth.id, auth.role, auth.valid, false};
+    const std::unordered_set<std::string> allowed(roles.begin(), roles.end());
+    return autosalon::require_role(context, allowed, res);
 }
 
 json vehicle_json(const PgResult& r, int i) {
@@ -166,27 +164,15 @@ int main() {
     Database db;
     httplib::Server server;
 
+    autosalon::RateLimiter rate_limiter(120, std::chrono::seconds(60));
     server.set_pre_routing_handler([&](const httplib::Request& req, httplib::Response& res) {
-        struct Bucket { std::chrono::steady_clock::time_point started; int count = 0; };
-        static std::unordered_map<std::string, Bucket> buckets;
-        static std::mutex rate_mutex;
         const std::string key = req.remote_addr + ":" +
             (req.has_header("X-User-Id") ? req.get_header_value("X-User-Id") : "guest");
-        {
-            std::lock_guard<std::mutex> lock(rate_mutex);
-            const auto now = std::chrono::steady_clock::now();
-            auto& bucket = buckets[key];
-            if (bucket.started.time_since_epoch().count() == 0 ||
-                now - bucket.started >= std::chrono::seconds(60)) {
-                bucket.started = now;
-                bucket.count = 0;
-            }
-            ++bucket.count;
-            if (bucket.count > 120) {
-                res.set_header("Retry-After", "60");
-                failure(res, 429, "TOO_MANY_REQUESTS", "Превышен лимит запросов; повторите попытку позже");
-                return httplib::Server::HandlerResponse::Handled;
-            }
+        if (!rate_limiter.allow(key)) {
+            res.set_header("Retry-After", "60");
+            autosalon::set_error(res, 429, "TOO_MANY_REQUESTS",
+                                 "Превышен лимит запросов; повторите попытку позже");
+            return httplib::Server::HandlerResponse::Handled;
         }
         return httplib::Server::HandlerResponse::Unhandled;
     });
