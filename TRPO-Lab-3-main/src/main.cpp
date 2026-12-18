@@ -388,6 +388,60 @@ int main() {
         success(res, items);
     });
 
+    server.Patch(R"(/api/v1/operator/requests/([0-9a-fA-F-]{36}))", [&](const httplib::Request& req, httplib::Response& res) {
+        const auto auth = get_account(db, req);
+        if (!require_role(auth, res, {"OPERATOR","ADMIN"})) return;
+        json body;
+        if (!parse_body(req, res, body)) return;
+        const std::string status = body.value("status_code", std::string{});
+        const std::string phone = body.value("contact_phone", std::string{});
+        const std::string comment = body.value("comment", std::string{});
+        if (status.empty() && phone.empty() && comment.empty()) {
+            failure(res, 400, "VALIDATION_ERROR", "Укажите status_code, contact_phone или comment"); return;
+        }
+        if (!status.empty() && status != "IN_PROGRESS" && status != "APPROVED" &&
+            status != "REJECTED" && status != "COMPLETED" && status != "CANCELLED") {
+            failure(res, 400, "VALIDATION_ERROR", "Недопустимое значение status_code"); return;
+        }
+        auto r = db.query(
+            "WITH target AS (SELECT id,vehicle_id,request_type,status_code AS old_status "
+            "FROM requests WHERE id=$1::uuid FOR UPDATE), "
+            "vehicle_change AS (UPDATE vehicles v SET status_code=CASE "
+            "WHEN t.request_type='PURCHASE' AND $2='APPROVED' THEN 'RESERVED' "
+            "WHEN t.request_type='PURCHASE' AND $2='COMPLETED' THEN 'SOLD' "
+            "WHEN t.request_type='TEST_DRIVE' AND $2='COMPLETED' THEN 'AVAILABLE' END "
+            "FROM target t WHERE v.id=t.vehicle_id AND "
+            "((t.request_type='PURCHASE' AND $2='APPROVED' AND t.old_status IN ('NEW','IN_PROGRESS') AND v.status_code='AVAILABLE') "
+            "OR (t.request_type='PURCHASE' AND $2='COMPLETED' AND t.old_status='APPROVED' AND v.status_code='RESERVED') "
+            "OR (t.request_type='TEST_DRIVE' AND $2='COMPLETED' AND t.old_status='APPROVED')) "
+            "RETURNING v.id), "
+            "updated AS (UPDATE requests q SET "
+            "status_code=COALESCE(NULLIF($2,''),q.status_code), "
+            "contact_phone=COALESCE(NULLIF($3,''),q.contact_phone), "
+            "comment=CASE WHEN $4='' THEN q.comment ELSE $4 END, "
+            "operator_id=$5::uuid "
+            "FROM target t WHERE q.id=t.id AND "
+            "($2='' OR ($2='IN_PROGRESS' AND t.old_status='NEW') "
+            "OR ($2='APPROVED' AND t.old_status IN ('NEW','IN_PROGRESS')) "
+            "OR ($2 IN ('REJECTED','CANCELLED') AND t.old_status IN ('NEW','IN_PROGRESS','APPROVED')) "
+            "OR ($2='COMPLETED' AND t.old_status='APPROVED')) "
+            "AND (NOT (t.request_type='PURCHASE' AND $2 IN ('APPROVED','COMPLETED')) "
+            "OR EXISTS (SELECT 1 FROM vehicle_change)) "
+            "RETURNING q.id::text,q.vehicle_id::text,q.client_id::text,q.operator_id::text,"
+            "q.request_type,q.status_code,q.contact_phone,COALESCE(q.comment,''),q.created_at::text,q.updated_at::text) "
+            "SELECT * FROM updated",
+            {req.matches[1], status, phone, comment, auth.id});
+        if (!r.ok() || r.rows() == 0) {
+            failure(res, 409, "INVALID_STATUS_TRANSITION",
+                    "Переход статуса недопустим, заявка отсутствует или автомобиль уже недоступен");
+            return;
+        }
+        success(res, {{"id",r.get(0,0)},{"vehicle_id",r.get(0,1)},{"client_id",r.get(0,2)},
+                      {"operator_id",r.get(0,3)},{"request_type",r.get(0,4)},
+                      {"status_code",r.get(0,5)},{"contact_phone",r.get(0,6)},
+                      {"comment",r.get(0,7)},{"created_at",r.get(0,8)},{"updated_at",r.get(0,9)}});
+    });
+
     server.Post("/gcd-lcm", [](const httplib::Request& req, httplib::Response& res) {
         try {
             const auto body = json::parse(req.body);
