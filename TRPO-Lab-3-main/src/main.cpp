@@ -25,7 +25,8 @@ namespace {
 
 struct PgResult {
     PGresult* value = nullptr;
-    explicit PgResult(PGresult* result = nullptr) : value(result) {}
+    PgResult() = default;
+    explicit PgResult(PGresult* result) : value(result) {}
     ~PgResult() { if (value) PQclear(value); }
     PgResult(const PgResult&) = delete;
     PgResult& operator=(const PgResult&) = delete;
