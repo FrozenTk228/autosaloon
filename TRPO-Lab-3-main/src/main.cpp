@@ -10,6 +10,8 @@
 #include <stdexcept>
 #include <chrono>
 #include <iostream>
+#include <fstream>
+#include <sstream>
 #include <memory>
 #include <random>
 #include <string>
@@ -187,6 +189,24 @@ int main() {
             }
         }
         return httplib::Server::HandlerResponse::Unhandled;
+    });
+
+    server.Get("/openapi.yaml", [](const httplib::Request&, httplib::Response& res) {
+        std::ifstream file("docs/openapi-autosalon.yaml", std::ios::binary);
+        if (!file) { failure(res, 404, "SPEC_NOT_FOUND", "Файл OpenAPI не найден; запустите сервер из каталога проекта"); return; }
+        std::ostringstream content; content << file.rdbuf();
+        res.set_content(content.str(), "text/yaml; charset=utf-8");
+    });
+
+    server.Get("/swagger", [](const httplib::Request&, httplib::Response& res) {
+        const std::string page = R"HTML(<!DOCTYPE html>
+<html lang="ru"><head><meta charset="UTF-8"><title>AutoSalon API — Swagger UI</title>
+<link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css"></head>
+<body><div id="swagger-ui"></div>
+<script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+<script>window.onload=()=>SwaggerUIBundle({url:"/openapi.yaml",dom_id:"#swagger-ui"});</script>
+</body></html>)HTML";
+        res.set_content(page, "text/html; charset=utf-8");
     });
 
     server.Get("/health", [&](const httplib::Request&, httplib::Response& res) {
