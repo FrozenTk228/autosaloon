@@ -178,6 +178,17 @@ int main() {
         return httplib::Server::HandlerResponse::Unhandled;
     });
 
+    server.Get("/", [](const httplib::Request&, httplib::Response& res) {
+        std::ifstream file("web/index.html", std::ios::binary);
+        if (!file) {
+            failure(res, 404, "WEB_NOT_FOUND", "Файл web/index.html не найден; запустите сервер из каталога проекта");
+            return;
+        }
+        std::ostringstream content;
+        content << file.rdbuf();
+        res.set_content(content.str(), "text/html; charset=utf-8");
+    });
+
     server.Get("/openapi.yaml", [](const httplib::Request&, httplib::Response& res) {
         std::ifstream file("docs/openapi-autosalon.yaml", std::ios::binary);
         if (!file) { failure(res, 404, "SPEC_NOT_FOUND", "Файл OpenAPI не найден; запустите сервер из каталога проекта"); return; }
